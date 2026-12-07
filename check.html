@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>るすばんカメラ 確認ページ</title>
+<style>
+  body { font-family: sans-serif; margin: 8px; font-size: 18px; line-height: 1.5; }
+  h1 { font-size: 20px; margin: 4px 0 8px; }
+  button { font-size: 18px; padding: 8px 12px; width: 100%; margin: 6px 0; }
+  table { border-collapse: collapse; width: 100%; }
+  td { border-bottom: 1px solid #ccc; padding: 4px 2px; vertical-align: top; }
+  td.r { width: 2.2em; text-align: center; font-weight: bold; }
+  .ok { color: #070; } .ng { color: #c00; } .wait { color: #888; }
+  video, canvas { width: 100%; max-width: 320px; background: #000; display: block; margin: 6px 0; }
+  #ua { font-size: 12px; color: #555; word-break: break-all; }
+</style>
+</head>
+<body>
+<h1>るすばんカメラ 確認ページ</h1>
+<p>下のボタンを押してください。カメラの許可を聞かれたら「許可」を押します。</p>
+<button id="start">確認を始める</button>
+<table id="list"></table>
+<video id="v" autoplay playsinline muted></video>
+<canvas id="c" width="160" height="120"></canvas>
+<p id="ua"></p>
+
+<script>
+// 古いブラウザでも動くように、新しい書き方は使わない
+(function () {
+  var list = document.getElementById('list');
+  var rows = {};
+  var items = [
+    ['js',    'このページの仕組み（JavaScript）'],
+    ['gum',   'カメラを開く'],
+    ['video', 'カメラの映像を表示する'],
+    ['pixel', '映像の明るさを読む（動きを見つけるのに使う）'],
+    ['photo', '写真にする'],
+    ['rtc',   '映像を届ける仕組み（WebRTC）'],
+    ['ws',    '接続サーバーにつなぐ（WebSocket）'],
+    ['fetch', 'ネットに送る（fetch）'],
+    ['wake',  '画面を消さない（Wake Lock）']
+  ];
+
+  function set(key, state, note) {
+    var r = rows[key];
+    var mark = state === 'ok' ? '○' : state === 'ng' ? '✕' : '…';
+    r.mark.className = 'r ' + state;
+    r.mark.textContent = mark;
+    r.note.textContent = note || '';
+  }
+
+  for (var i = 0; i < items.length; i++) {
+    var tr = document.createElement('tr');
+    var a = document.createElement('td');
+    var b = document.createElement('td');
+    var name = document.createElement('div');
+    var note = document.createElement('div');
+    note.style.fontSize = '14px';
+    note.style.color = '#555';
+    name.textContent = items[i][1];
+    b.appendChild(name); b.appendChild(note);
+    tr.appendChild(a); tr.appendChild(b);
+    list.appendChild(tr);
+    rows[items[i][0]] = { mark: a, note: note };
+    set(items[i][0], 'wait', 'まだ');
+  }
+  set('js', 'ok', '');
+  document.getElementById('ua').textContent = navigator.userAgent;
+
+  function hasPromise() { return typeof Promise !== 'undefined'; }
+
+  // 映像を届ける仕組み・ネットに送る・画面を消さない は、あるかないかだけ見る
+  set('rtc', (window.RTCPeerConnection || window.webkitRTCPeerConnection) ? 'ok' : 'ng',
+      (window.RTCPeerConnection || window.webkitRTCPeerConnection) ? '' : 'このブラウザにはない');
+  set('wake', ('wakeLock' in navigator) ? 'ok' : 'ng', ('wakeLock' in navigator) ? '' : 'ない（なくても動かせる）');
+
+  function testWs() {
+    if (!window.WebSocket) { set('ws', 'ng', 'このブラウザにはない'); return; }
+    set('ws', 'wait', 'つないでいます…');
+    var id = 'chk' + Math.random().toString(36).slice(2, 10);
+    var token = Math.random().toString(36).slice(2, 10);
+    var ws, done = false;
+    try {
+      ws = new WebSocket('wss://0.peerjs.com/peerjs?key=peerjs&id=' + id + '&token=' + token);
+    } catch (e) { set('ws', 'ng', '開けない：' + e.name); return; }
+    var timer = setTimeout(function () {
+      if (!done) { done = true; set('ws', 'ng', '15秒たっても返事がない'); try { ws.close(); } catch (e) {} }
+    }, 15000);
+    ws.onmessage = function () {
+      if (done) return; done = true; clearTimeout(timer);
+      set('ws', 'ok', ''); ws.close();
+    };
+    ws.onerror = function () {
+      if (done) return; done = true; clearTimeout(timer);
+      set('ws', 'ng', 'つながらない');
+    };
+  }
+
+  function testFetch() {
+    if (!window.fetch || !hasPromise()) { set('fetch', 'ng', 'このブラウザにはない'); return; }
+    set('fetch', 'wait', '試しています…');
+    fetch('https://0.peerjs.com/peerjs/id?ts=' + Date.now(), { cache: 'no-store' })
+      .then(function (r) { set('fetch', r.ok ? 'ok' : 'ng', r.ok ? '' : '返事：' + r.status); })
+      .catch(function (e) { set('fetch', 'ng', 'できない：' + e.name); });
+  }
+
+  function onStream(stream) {
+    set('gum', 'ok', '');
+    var v = document.getElementById('v');
+    try { v.srcObject = stream; } catch (e) { v.src = window.URL.createObjectURL(stream); }
+    var p = v.play && v.play();
+    if (p && p.catch) p.catch(function () {});
+    var tries = 0;
+    var t = setInterval(function () {
+      tries++;
+      if (v.videoWidth > 0) {
+        clearInterval(t);
+        set('video', 'ok', v.videoWidth + '×' + v.videoHeight);
+        testPixels(v);
+      } else if (tries > 20) {
+        clearInterval(t);
+        set('video', 'ng', '10秒たっても映らない');
+        set('pixel', 'ng', '映像がないので試せない');
+        set('photo', 'ng', '映像がないので試せない');
+      }
+    }, 500);
+  }
+
+  function testPixels(v) {
+    var c = document.getElementById('c');
+    var ctx = c.getContext('2d');
+    try {
+      ctx.drawImage(v, 0, 0, c.width, c.height);
+      var d = ctx.getImageData(0, 0, c.width, c.height).data;
+      var sum = 0;
+      for (var i = 0; i < d.length; i += 4) sum += d[i] + d[i + 1] + d[i + 2];
+      var avg = Math.round(sum / (d.length / 4) / 3);
+      set('pixel', 'ok', '明るさ ' + avg + '（0〜255）');
+    } catch (e) { set('pixel', 'ng', 'できない：' + e.name); }
+    try {
+      var url = c.toDataURL('image/jpeg', 0.7);
+      set('photo', url.indexOf('data:image/jpeg') === 0 ? 'ok' : 'ng', '');
+    } catch (e) { set('photo', 'ng', 'できない：' + e.name); }
+  }
+
+  function onError(e) {
+    set('gum', 'ng', 'できない：' + (e && e.name ? e.name : e));
+    set('video', 'ng', 'カメラが開けないので試せない');
+    set('pixel', 'ng', 'カメラが開けないので試せない');
+    set('photo', 'ng', 'カメラが開けないので試せない');
+  }
+
+  function testCamera() {
+    set('gum', 'wait', '開いています…');
+    var cons = { video: { facingMode: 'environment' }, audio: false };
+    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      navigator.mediaDevices.getUserMedia(cons).then(onStream, onError);
+      return;
+    }
+    var old = navigator.getUserMedia || navigator.webkitGetUserMedia || navigator.mozGetUserMedia;
+    if (old) { old.call(navigator, cons, onStream, onError); return; }
+    onError('このブラウザにはない');
+  }
+
+  document.getElementById('start').onclick = function () {
+    testCamera();
+    testWs();
+    testFetch();
+  };
+})();
+</script>
+</body>
+</html>
