@@ -23,6 +23,12 @@
 <table id="list"></table>
 <video id="v" autoplay playsinline muted></video>
 <canvas id="c" width="160" height="120"></canvas>
+
+<h1>閉じたままテスト</h1>
+<p>1. 下のボタンを押す<br>2. ふたを閉じて2分待つ<br>3. ふたを開くと、結果が出ます</p>
+<button id="closedStart">閉じたままテストを始める</button>
+<button id="closedShow">結果を見る（自動で出ないとき）</button>
+<div id="closedResult"></div>
 <p id="ua"></p>
 
 <script>
@@ -105,7 +111,9 @@
       .catch(function (e) { set('fetch', 'ng', 'できない：' + e.name); });
   }
 
+  var curStream = null;
   function onStream(stream) {
+    curStream = stream;
     set('gum', 'ok', '');
     var v = document.getElementById('v');
     try { v.srcObject = stream; } catch (e) { v.src = window.URL.createObjectURL(stream); }
@@ -168,6 +176,92 @@
     testWs();
     testFetch();
   };
+
+  // ================= 閉じたままテスト =================
+  // 1秒に1回、時刻・映像の再生位置・明るさを記録する。
+  // ふたを閉じている間も記録が続き、映像も進んでいれば、閉じたまま見張れる。
+  var samples = [], sampler = null, startedAt = 0, hiddenAt = 0;
+  var out = document.getElementById('closedResult');
+
+  function brightness() {
+    var v = document.getElementById('v');
+    var c = document.getElementById('c');
+    try {
+      var ctx = c.getContext('2d');
+      ctx.drawImage(v, 0, 0, c.width, c.height);
+      var d = ctx.getImageData(0, 0, c.width, c.height).data;
+      var sum = 0;
+      for (var i = 0; i < d.length; i += 16) sum += d[i] + d[i + 1] + d[i + 2];
+      return Math.round(sum / (d.length / 16) / 3);
+    } catch (e) { return -1; }
+  }
+
+  function sample() {
+    var v = document.getElementById('v');
+    samples.push({ t: Date.now(), vt: v.currentTime, b: brightness() });
+  }
+
+  function startSampling() {
+    samples = []; hiddenAt = 0; startedAt = Date.now();
+    if (sampler) clearInterval(sampler);
+    sampler = setInterval(sample, 1000);
+    out.innerHTML = '<p class="wait">記録中です。ふたを閉じて2分待ってください。</p>';
+  }
+
+  function line(label, ok, text) {
+    return '<p><b class="' + (ok ? 'ok' : 'ng') + '">' + (ok ? '○' : '✕') + '</b> ' + label + '：' + text + '</p>';
+  }
+
+  function showResult(from, to) {
+    var s = [];
+    for (var i = 0; i < samples.length; i++) if (samples[i].t >= from && samples[i].t <= to) s.push(samples[i]);
+    var secs = Math.round((to - from) / 1000);
+    if (secs < 10) { out.innerHTML = '<p class="ng">時間が短すぎます。もう一度、2分ほど閉じてください。</p>'; return; }
+    var maxGap = 0, prev = from, minB = 999, maxB = -1;
+    for (var j = 0; j < s.length; j++) {
+      if (s[j].t - prev > maxGap) maxGap = s[j].t - prev;
+      prev = s[j].t;
+      if (s[j].b >= 0) { if (s[j].b < minB) minB = s[j].b; if (s[j].b > maxB) maxB = s[j].b; }
+    }
+    if (to - prev > maxGap) maxGap = to - prev;
+    maxGap = Math.round(maxGap / 1000);
+    var adv = s.length > 1 ? Math.round(s[s.length - 1].vt - s[0].vt) : 0;
+    var countOk = s.length >= secs * 0.8;
+    var gapOk = maxGap <= 5;
+    var videoOk = adv >= secs * 0.8;
+    var html = '<p>閉じていた時間：約' + secs + '秒</p>';
+    html += line('見張りの回数', countOk, s.length + '回（' + secs + '回あれば理想）');
+    html += line('いちばん長く止まった時間', gapOk, maxGap + '秒');
+    html += line('映像が進んだ時間', videoOk, adv + '秒');
+    html += '<p>明るさ：' + (maxB < 0 ? '読めない' : minB + '〜' + maxB) + '</p>';
+    var verdict = (countOk && gapOk && videoOk) ? '<b class="ok">○ 閉じたままでも見張れます</b>'
+      : (countOk && gapOk) ? '<b class="ng">△ 記録は続くが、映像が止まります</b>'
+      : '<b class="ng">✕ 閉じるとページが止まります</b>';
+    out.innerHTML = '<p>' + verdict + '</p>' + html;
+  }
+
+  document.getElementById('closedStart').onclick = function () {
+    if (curStream) { startSampling(); return; }
+    out.innerHTML = '<p class="wait">カメラを開いています…</p>';
+    testCamera();
+    var tries = 0;
+    var w = setInterval(function () {
+      tries++;
+      if (document.getElementById('v').videoWidth > 0) { clearInterval(w); startSampling(); }
+      else if (tries > 20) { clearInterval(w); out.innerHTML = '<p class="ng">カメラが開けませんでした。</p>'; }
+    }, 500);
+  };
+
+  document.getElementById('closedShow').onclick = function () {
+    if (!startedAt) { out.innerHTML = '<p class="ng">先に「閉じたままテストを始める」を押してください。</p>'; return; }
+    showResult(hiddenAt || startedAt, Date.now());
+  };
+
+  document.addEventListener('visibilitychange', function () {
+    if (!startedAt) return;
+    if (document.hidden) { hiddenAt = Date.now(); }
+    else if (hiddenAt) { var h = hiddenAt; setTimeout(function () { showResult(h, Date.now()); }, 1500); }
+  });
 })();
 </script>
 </body>
