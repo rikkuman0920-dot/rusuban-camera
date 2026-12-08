@@ -29,7 +29,7 @@ button.danger{background:var(--bad);color:#fff}
 button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .row{display:flex;gap:8px;flex-wrap:wrap}
 .row>*{flex:1 1 auto}
-input{font:inherit;width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
+input,select{font:inherit;width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--fg)}
 label{font-size:13px;color:var(--muted);display:flex;flex-direction:column;gap:4px}
 .id{font:700 22px/1.3 ui-monospace,Menlo,monospace;letter-spacing:.08em;word-break:break-all}
 video{width:100%;max-width:100%;background:#000;border-radius:10px;min-height:200px;max-height:70vh;object-fit:contain}
@@ -38,6 +38,17 @@ video{width:100%;max-width:100%;background:#000;border-radius:10px;min-height:20
 .dot.ok{background:var(--accent)} .dot.wait{background:var(--warn)} .dot.ng{background:var(--bad)}
 #blackout{position:fixed;inset:0;background:#000;z-index:50;display:flex;align-items:flex-end;justify-content:center;padding-bottom:40px;color:#333;font-size:12px}
 .time{font:600 13px ui-monospace,Menlo,monospace;color:var(--muted)}
+#alertBox{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:16px}
+#alertBox .card{max-width:520px;width:100%;border:3px solid var(--bad);animation:flash 1s 3}
+#alertBox h2{color:var(--bad);font-size:20px}
+#alertBox img{width:100%;border-radius:10px;background:#000;max-height:55vh;object-fit:contain}
+@keyframes flash{50%{border-color:transparent}}
+#alertBox.pos-top{align-items:flex-start}
+#alertBox.pos-bottom{align-items:flex-end}
+#alertBox.size-s .card{max-width:320px}
+#alertBox.size-s img{max-height:30vh}
+#alertBox.size-l .card{max-width:none}
+#alertBox.size-l img{max-height:75vh}
 </style>
 </head>
 <body>
@@ -103,9 +114,38 @@ video{width:100%;max-width:100%;background:#000;border-radius:10px;min-height:20
       <label>暗証番号
         <input id="vPin" inputmode="numeric" autocomplete="off">
       </label>
+      <label>センサーの合言葉（KY-42C。使わないときは空欄）
+        <input id="vTopic" autocomplete="off" autocapitalize="none" spellcheck="false">
+      </label>
       <button class="primary" id="connectBtn">接続する</button>
     </div>
     <div class="status"><span class="dot" id="vDot"></span><span id="vStatus">未接続</span></div>
+    <div class="status" id="sRow" hidden><span class="dot" id="sDot"></span><span id="sStatus"></span></div>
+    <div class="card" id="ctlCard" hidden>
+      <h2>KY-42C の操作</h2>
+      <p class="muted" id="ctlInfo">状態を確認しています…</p>
+      <div class="row">
+        <button class="primary" id="ctlArm">見張り開始</button>
+        <button id="ctlDisarm">停止</button>
+      </div>
+      <div class="row">
+        <button id="ctlSnap">今の写真</button>
+        <button id="ctlStatus">状態を見る</button>
+      </div>
+      <label>感度
+        <select id="ctlLevel"><option value="0">低</option><option value="1">中</option><option value="2">高</option></select>
+      </label>
+      <label>開始から見張りを始めるまで（秒）
+        <input id="ctlArmDelay" type="number" min="0" max="600" inputmode="numeric">
+      </label>
+      <label>知らせたあと、次に知らせるまで（秒）
+        <input id="ctlCooldown" type="number" min="0" max="3600" inputmode="numeric">
+      </label>
+      <label>写真
+        <select id="ctlPhoto"><option value="1">付ける</option><option value="0">付けない</option></select>
+      </label>
+      <button id="ctlSave">設定を送る</button>
+    </div>
     <video id="remote" autoplay playsinline muted controls></video>
     <div class="row" style="align-items:center">
       <span class="time" id="clock"></span>
@@ -118,11 +158,31 @@ video{width:100%;max-width:100%;background:#000;border-radius:10px;min-height:20
       <button id="disconnect">切断</button>
       <button id="backHome">最初の画面へ</button>
     </div>
+    <div class="card">
+      <h2>ポップアップの表示</h2>
+      <div class="row">
+        <label>位置
+          <select id="popPos"><option value="top">上</option><option value="center">真ん中</option><option value="bottom">下</option></select>
+        </label>
+        <label>大きさ
+          <select id="popSize"><option value="s">小</option><option value="m">中</option><option value="l">大</option></select>
+        </label>
+      </div>
+      <button id="popTest">試しに表示</button>
+    </div>
   </div>
 </section>
 
 </main>
 <div id="blackout" hidden>画面をタップで元に戻ります</div>
+<div id="alertBox" hidden role="alertdialog" aria-labelledby="alertTitle">
+  <div class="card">
+    <h2 id="alertTitle">🚨 KY-42C が動きを見つけました</h2>
+    <p class="time" id="alertTime"></p>
+    <img id="alertImg" alt="KY-42C が撮った写真" hidden>
+    <button class="primary" id="alertClose">閉じる</button>
+  </div>
+</div>
 
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script>
@@ -338,14 +398,143 @@ video{width:100%;max-width:100%;background:#000;border-radius:10px;min-height:20
     });
   }
 
+  // ---------------- KY-42C センサーの知らせ（ntfy.sh 経由） ----------------
+  let sensorSrc = null, audioCtx = null;
+  const sensorStatus = (cls, msg) => { $('sRow').hidden = false; setStatus('sDot', 'sStatus', cls, 'センサー：' + msg); };
+
+  function beep() {
+    if (!audioCtx) return;
+    audioCtx.resume().catch(() => {});
+    [0, 0.35, 0.7].forEach(t => {
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.type = 'square'; o.frequency.value = 880;
+      g.gain.setValueAtTime(0.2, audioCtx.currentTime + t);
+      g.gain.setValueAtTime(0, audioCtx.currentTime + t + 0.2);
+      o.connect(g); g.connect(audioCtx.destination);
+      o.start(audioCtx.currentTime + t); o.stop(audioCtx.currentTime + t + 0.25);
+    });
+  }
+
+  function showAlert(m, title, loud) {
+    $('alertTitle').textContent = title;
+    $('alertTime').textContent = new Date(m.time * 1000).toLocaleString('ja-JP');
+    const img = $('alertImg');
+    if (m.attachment && m.attachment.url) { img.src = m.attachment.url; img.hidden = false; }
+    else { img.removeAttribute('src'); img.hidden = true; }
+    $('alertBox').hidden = false;
+    if (loud) {
+      beep();
+      if (navigator.vibrate) navigator.vibrate([400, 150, 400, 150, 400]);
+    } else if (navigator.vibrate) navigator.vibrate(200);
+  }
+
+  // ポップアップの位置と大きさ（このスマホの中だけに保存）
+  function applyPop() {
+    const pos = store.get('popPos') || 'center', size = store.get('popSize') || 'm';
+    $('popPos').value = pos; $('popSize').value = size;
+    $('alertBox').className = 'pos-' + pos + ' size-' + size;
+  }
+  $('popPos').onchange = () => { store.set('popPos', $('popPos').value); applyPop(); };
+  $('popSize').onchange = () => { store.set('popSize', $('popSize').value); applyPop(); };
+  $('popTest').onclick = () => showAlert({ time: Date.now() / 1000 }, '🚨 KY-42C が動きを見つけました（試し）', false);
+  applyPop();
+
+  // ---------------- KY-42C の遠隔操作 ----------------
+  let sensorTopic = '';
+  async function sendCmd(obj) {
+    if (!sensorTopic) return;
+    $('ctlInfo').textContent = '送っています…';
+    try {
+      const r = await fetch('https://ntfy.sh/' + sensorTopic + '-cmd', { method: 'POST', body: JSON.stringify(obj) });
+      if (!r.ok) throw new Error(r.status);
+      $('ctlInfo').textContent = '送りました。KY-42C の返事を待っています…';
+    } catch (e) {
+      $('ctlInfo').textContent = '送れませんでした（' + e.message + '）。通信を確認してください';
+    }
+  }
+  function showStatus(j) {
+    const ae = document.activeElement;
+    if (ae !== $('ctlLevel')) $('ctlLevel').value = String(j.level);
+    if (ae !== $('ctlArmDelay')) $('ctlArmDelay').value = j.armDelay;
+    if (ae !== $('ctlCooldown')) $('ctlCooldown').value = j.cooldown;
+    if (ae !== $('ctlPhoto')) $('ctlPhoto').value = j.photo ? '1' : '0';
+    const bat = '電池 ' + j.battery + '%' + (j.charging ? '（充電中）' : '');
+    $('ctlInfo').textContent = (j.armed ? '見張り：' + j.state : '見張り：停止中') + '　' + bat;
+    sensorStatus(j.armed ? 'ok' : '', j.armed ? '見張り中' : 'KY-42C の見張りは止まっています');
+  }
+  $('ctlArm').onclick = () => sendCmd({ cmd: 'arm' });
+  $('ctlDisarm').onclick = () => sendCmd({ cmd: 'disarm' });
+  $('ctlSnap').onclick = () => sendCmd({ cmd: 'snap' });
+  $('ctlStatus').onclick = () => sendCmd({ cmd: 'status' });
+  $('ctlSave').onclick = () => sendCmd({
+    cmd: 'set',
+    level: Number($('ctlLevel').value),
+    armDelay: Number($('ctlArmDelay').value) || 0,
+    cooldown: Number($('ctlCooldown').value) || 0,
+    photo: $('ctlPhoto').value === '1',
+  });
+  $('alertClose').onclick = () => { $('alertBox').hidden = true; };
+
+  function stopSensor() {
+    if (sensorSrc) sensorSrc.close();
+    sensorSrc = null; sensorTopic = '';
+    $('sRow').hidden = true;
+    $('ctlCard').hidden = true;
+  }
+  function startSensor(topic) {
+    stopSensor();
+    if (!topic) return;
+    if (!/^[A-Za-z0-9_-]{16,64}$/.test(topic)) { sensorStatus('ng', '合言葉の形が違います'); return; }
+    sensorStatus('wait', 'つないでいます…');
+    sensorTopic = topic;
+    $('ctlCard').hidden = false;
+    $('ctlInfo').textContent = '状態を確認しています…';
+    sensorSrc = new EventSource('https://ntfy.sh/' + topic + '/sse');
+    sensorSrc.onopen = () => { sensorStatus('ok', '知らせを待っています'); sendCmd({ cmd: 'status' }); };
+    sensorSrc.onerror = () => sensorStatus('wait', 'つなぎ直しています…');
+    sensorSrc.onmessage = e => {
+      let m; try { m = JSON.parse(e.data); } catch { return; }
+      if (m.event !== 'message') return;
+      if (Date.now() / 1000 - m.time > 120) return; // 古い知らせは出さない
+      const tags = m.tags || [];
+      if (tags.includes('status')) {
+        try { showStatus(JSON.parse(m.message)); } catch {}
+      } else if (tags.includes('info')) {
+        $('ctlInfo').textContent = m.message;
+      } else if (tags.includes('snap')) {
+        showAlert(m, '📷 KY-42C の今の写真', false);
+      } else if (tags.includes('battery')) {
+        showAlert(m, '🔋 KY-42C の' + m.message, true);
+      } else if (tags.includes('motion')) {
+        showAlert(m, '🚨 KY-42C が' + (m.message || '動きを見つけました'), true);
+        sensorStatus('ok', '動きあり（' + new Date(m.time * 1000).toLocaleTimeString('ja-JP') + '）');
+      } else if (tags.includes('start')) {
+        sensorStatus('ok', '見張り中');
+        if (navigator.vibrate) navigator.vibrate(150);
+      } else if (tags.includes('stop')) {
+        sensorStatus('', 'KY-42C の見張りは止まっています');
+        if (navigator.vibrate) navigator.vibrate(150);
+      }
+    };
+  }
+
   function enterViewer() {
     show('viewer');
     $('vId').value = store.get('viewId') || '';
     $('vPin').value = store.get('viewPin') || '';
+    $('vTopic').value = store.get('viewTopic') || '';
   }
 
-  $('connectBtn').onclick = connectViewer;
+  $('connectBtn').onclick = () => {
+    // 音を鳴らせるように、ボタンを押したときに準備しておく（スマホのブラウザの決まり）
+    try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume(); } catch {}
+    const topic = $('vTopic').value.trim();
+    store.set('viewTopic', topic);
+    startSensor(topic);
+    connectViewer();
+  };
   $('disconnect').onclick = () => {
+    stopSensor();
     wantConnected = false; cleanupViewer();
     $('remote').srcObject = null;
     setStatus('vDot', 'vStatus', '', '未接続');
