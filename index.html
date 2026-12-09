@@ -88,6 +88,27 @@ video{width:100%;max-width:100%;background:#000;border-radius:10px;min-height:20
       </label>
       <p class="muted">見ている人：<span id="viewerCount">0</span>人</p>
     </div>
+    <div class="card">
+      <h2>動きの見張り</h2>
+      <p class="muted" id="msInfo">見張り：停止中</p>
+      <label>センサーの合言葉（KY-42C と同じもの。動きをスマホBに知らせます）
+        <input id="msTopic" autocomplete="off" autocapitalize="none" spellcheck="false">
+      </label>
+      <div class="row">
+        <button class="primary" id="msArm">見張り開始</button>
+        <button id="msDisarm">停止</button>
+      </div>
+      <label>感度
+        <select id="msLevel"><option value="0">低</option><option value="1">中</option><option value="2">高</option></select>
+      </label>
+      <div class="row">
+        <label>開始まで（秒）<input id="msArmDelay" type="number" min="0" max="600" inputmode="numeric"></label>
+        <label>次の知らせまで（秒）<input id="msCooldown" type="number" min="0" max="3600" inputmode="numeric"></label>
+      </div>
+      <label>写真
+        <select id="msPhoto"><option value="1">付ける</option><option value="0">付けない</option></select>
+      </label>
+    </div>
     <div class="row">
       <button id="switchCam">カメラ切替</button>
       <button id="toggleMic">マイク：オフ</button>
@@ -114,7 +135,7 @@ video{width:100%;max-width:100%;background:#000;border-radius:10px;min-height:20
       <label>暗証番号
         <input id="vPin" inputmode="numeric" autocomplete="off">
       </label>
-      <label>センサーの合言葉（KY-42C。使わないときは空欄）
+      <label>センサーの合言葉（KY-42C・スマホAの見張り。使わないときは空欄）
         <input id="vTopic" autocomplete="off" autocapitalize="none" spellcheck="false">
       </label>
       <button class="primary" id="connectBtn">接続する</button>
@@ -145,6 +166,31 @@ video{width:100%;max-width:100%;background:#000;border-radius:10px;min-height:20
         <select id="ctlPhoto"><option value="1">付ける</option><option value="0">付けない</option></select>
       </label>
       <button id="ctlSave">設定を送る</button>
+    </div>
+    <div class="card" id="caCard" hidden>
+      <h2>スマホA（カメラ）の見張り</h2>
+      <p class="muted" id="caInfo">状態を確認しています…</p>
+      <div class="row">
+        <button class="primary" id="caArm">見張り開始</button>
+        <button id="caDisarm">停止</button>
+      </div>
+      <div class="row">
+        <button id="caSnap">今の写真</button>
+        <button id="caStatus">状態を見る</button>
+      </div>
+      <label>感度
+        <select id="caLevel"><option value="0">低</option><option value="1">中</option><option value="2">高</option></select>
+      </label>
+      <label>開始から見張りを始めるまで（秒）
+        <input id="caArmDelay" type="number" min="0" max="600" inputmode="numeric">
+      </label>
+      <label>知らせたあと、次に知らせるまで（秒）
+        <input id="caCooldown" type="number" min="0" max="3600" inputmode="numeric">
+      </label>
+      <label>写真
+        <select id="caPhoto"><option value="1">付ける</option><option value="0">付けない</option></select>
+      </label>
+      <button id="caSave">設定を送る</button>
     </div>
     <video id="remote" autoplay playsinline muted controls></video>
     <div class="row" style="align-items:center">
@@ -179,7 +225,7 @@ video{width:100%;max-width:100%;background:#000;border-radius:10px;min-height:20
   <div class="card">
     <h2 id="alertTitle">🚨 KY-42C が動きを見つけました</h2>
     <p class="time" id="alertTime"></p>
-    <img id="alertImg" alt="KY-42C が撮った写真" hidden>
+    <img id="alertImg" alt="センサーが撮った写真" hidden>
     <button class="primary" id="alertClose">閉じる</button>
   </div>
 </div>
@@ -298,8 +344,133 @@ video{width:100%;max-width:100%;background:#000;border-radius:10px;min-height:20
     });
   }
 
+  // ---------------- スマホA の動きの見張り（ntfy.sh 経由でスマホBに知らせる） ----------------
+  const TOPIC_RE = /^[A-Za-z0-9_-]{16,64}$/;
+  const LEVEL_NAMES = ['低', '中', '高'];
+  const LEVELS = [{ d: 40, r: 0.06 }, { d: 28, r: 0.03 }, { d: 18, r: 0.015 }]; // 1点の明るさの差、変わった点の割合
+  const ms = { topic: '', armed: false, level: 1, armDelay: 20, cooldown: 10, photo: true };
+  function loadMs() { try { Object.assign(ms, JSON.parse(store.get('motionSet') || '{}')); } catch {} }
+  function saveMs() { store.set('motionSet', JSON.stringify(ms)); }
+  let msTimer = null, msPrev = null, msHits = 0, msArmAt = 0, msLast = 0, cmdSrc = null;
+  const msCanvas = document.createElement('canvas'); msCanvas.width = 64; msCanvas.height = 48;
+  const msCtx = msCanvas.getContext('2d', { willReadFrequently: true });
+
+  function msCheck() {
+    const v = $('camPreview'); if (!v.videoWidth) return;
+    msCtx.drawImage(v, 0, 0, 64, 48);
+    const d = msCtx.getImageData(0, 0, 64, 48).data, n = 64 * 48, cur = new Uint8Array(n);
+    for (let i = 0; i < n; i++) cur[i] = (d[i * 4] * 77 + d[i * 4 + 1] * 150 + d[i * 4 + 2] * 29) >> 8;
+    const prev = msPrev; msPrev = cur;
+    if (!prev) return;
+    // 画面全体が明るく／暗くなった分（カメラの明るさ調整）は差し引く
+    let mean = 0; for (let i = 0; i < n; i++) mean += cur[i] - prev[i]; mean /= n;
+    const L = LEVELS[ms.level] || LEVELS[1]; let cnt = 0;
+    for (let i = 0; i < n; i++) if (Math.abs(cur[i] - prev[i] - mean) > L.d) cnt++;
+    const ratio = cnt / n, now = Date.now();
+    if (now < msArmAt) { msHits = 0; return; }
+    msHits = ratio > L.r ? msHits + 1 : 0;
+    if (msHits >= 2 && now - msLast >= ms.cooldown * 1000) {
+      msLast = now; msHits = 0;
+      camNotify('motion', '動きを見つけました（変化 ' + Math.round(ratio * 100) + '%）', ms.photo);
+    }
+  }
+
+  function grabJpeg() {
+    return new Promise(res => {
+      const v = $('camPreview'); if (!v.videoWidth) return res(null);
+      const s = Math.min(1, 1280 / v.videoWidth), c = document.createElement('canvas');
+      c.width = Math.round(v.videoWidth * s); c.height = Math.round(v.videoHeight * s);
+      const g = c.getContext('2d'); g.drawImage(v, 0, 0, c.width, c.height);
+      g.fillStyle = 'rgba(0,0,0,.5)'; g.fillRect(0, c.height - 30, 230, 30);
+      g.fillStyle = '#fff'; g.font = '18px monospace'; g.fillText(new Date().toLocaleString('ja-JP'), 6, c.height - 9);
+      c.toBlob(b => res(b), 'image/jpeg', 0.7);
+    });
+  }
+
+  async function camNotify(kind, text, withPhoto) {
+    if (!TOPIC_RE.test(ms.topic)) return;
+    const body = withPhoto ? await grabJpeg() : null;
+    const url = 'https://ntfy.sh/' + ms.topic + '?m=' + encodeURIComponent(text) + '&t=' + encodeURIComponent('スマホA')
+      + '&ta=cam,' + kind + (body ? '&f=photo.jpg' : '');
+    for (let i = 0; i < 2; i++) {
+      try { const r = await fetch(url, { method: 'PUT', body: body || '' }); if (r.ok) return; } catch {}
+      await new Promise(r => setTimeout(r, 5000));
+    }
+  }
+
+  function msState() {
+    if (!ms.armed) return '停止中';
+    const left = Math.ceil((msArmAt - Date.now()) / 1000);
+    return left > 0 ? '準備中（あと' + left + '秒）' : '見張り中';
+  }
+  async function camStatusSend() {
+    let battery = null, charging = false;
+    try { if (navigator.getBattery) { const b = await navigator.getBattery(); battery = Math.round(b.level * 100); charging = b.charging; } } catch {}
+    camNotify('status', JSON.stringify({ armed: ms.armed, state: msState(), level: ms.level, armDelay: ms.armDelay,
+      cooldown: ms.cooldown, photo: ms.photo, battery, charging }));
+  }
+  function msShow() {
+    const ok = TOPIC_RE.test(ms.topic);
+    $('msInfo').textContent = '見張り：' + msState() + (ok ? '' : (ms.topic ? '（合言葉の形が違います）' : '（合言葉が空欄なので知らせは送りません）'));
+    const ae = document.activeElement;
+    if (ae !== $('msLevel')) $('msLevel').value = String(ms.level);
+    if (ae !== $('msArmDelay')) $('msArmDelay').value = ms.armDelay;
+    if (ae !== $('msCooldown')) $('msCooldown').value = ms.cooldown;
+    if (ae !== $('msPhoto')) $('msPhoto').value = ms.photo ? '1' : '0';
+  }
+  function msArm(on, why) {
+    ms.armed = on; saveMs();
+    clearInterval(msTimer); msTimer = null; msPrev = null; msHits = 0;
+    if (on) {
+      msArmAt = Date.now() + ms.armDelay * 1000;
+      msTimer = setInterval(msCheck, 400);
+      camNotify('start', (why || '') + '見張りを始めます（' + ms.armDelay + '秒後から、感度：' + LEVEL_NAMES[ms.level] + '）');
+    } else if (why !== null) {
+      camNotify('stop', '見張りを止めました');
+    }
+    msShow();
+  }
+  function clampNum(v, lo, hi, def) { v = Math.round(Number(v)); return Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : def; }
+  function msSet(c) {
+    if ('level' in c) ms.level = clampNum(c.level, 0, 2, ms.level);
+    if ('armDelay' in c) ms.armDelay = clampNum(c.armDelay, 0, 600, ms.armDelay);
+    if ('cooldown' in c) ms.cooldown = clampNum(c.cooldown, 0, 3600, ms.cooldown);
+    if ('photo' in c) ms.photo = !!c.photo;
+    saveMs(); msShow();
+  }
+  // スマホBからの操作を待つ（KY-42C とは別の通り道 <合言葉>-camcmd）
+  function startCmd() {
+    if (cmdSrc) cmdSrc.close(); cmdSrc = null;
+    if (!TOPIC_RE.test(ms.topic)) return;
+    cmdSrc = new EventSource('https://ntfy.sh/' + ms.topic + '-camcmd/sse');
+    cmdSrc.onmessage = e => {
+      let m, c; try { m = JSON.parse(e.data); } catch { return; }
+      if (m.event !== 'message' || Date.now() / 1000 - m.time > 120) return;
+      try { c = JSON.parse(m.message); } catch { return; }
+      if (c.cmd === 'arm') msArm(true, 'スマホBの操作で');
+      else if (c.cmd === 'disarm') msArm(false);
+      else if (c.cmd === 'set') { msSet(c); camStatusSend(); }
+      else if (c.cmd === 'snap') camNotify('snap', '今の写真です', true);
+      else if (c.cmd === 'status') camStatusSend();
+    };
+  }
+  setInterval(() => { if (!$('camera').hidden) msShow(); }, 1000);
+  $('msArm').onclick = () => msArm(true);
+  $('msDisarm').onclick = () => msArm(false);
+  ['msLevel', 'msArmDelay', 'msCooldown', 'msPhoto'].forEach(id => $(id).onchange = () => {
+    msSet({ level: $('msLevel').value, armDelay: $('msArmDelay').value, cooldown: $('msCooldown').value, photo: $('msPhoto').value === '1' });
+    camStatusSend();
+  });
+  $('msTopic').onchange = () => {
+    ms.topic = $('msTopic').value.trim(); saveMs(); msShow(); startCmd();
+    if (TOPIC_RE.test(ms.topic)) camStatusSend();
+  };
+
   async function enterCamera() {
     show('camera');
+    loadMs();
+    $('msTopic').value = ms.topic;
+    msShow();
     let pin = store.get('camPin');
     if (!pin) { pin = randomPin(); store.set('camPin', pin); }
     $('camPin').value = pin;
@@ -311,6 +482,8 @@ video{width:100%;max-width:100%;background:#000;border-radius:10px;min-height:20
     }
     keepAwake();
     startCamPeer();
+    startCmd();
+    if (ms.armed) msArm(true, '開き直したので'); // 前回見張り中のまま閉じたときは続ける
   }
 
   $('camPin').addEventListener('change', () => {
@@ -336,6 +509,8 @@ video{width:100%;max-width:100%;background:#000;border-radius:10px;min-height:20
     startCamPeer();
   };
   $('stopCam').onclick = () => {
+    if (ms.armed) msArm(false);
+    if (cmdSrc) cmdSrc.close(); cmdSrc = null;
     if (camPeer) camPeer.destroy(); camPeer = null;
     if (localStream) localStream.getTracks().forEach(t => t.stop()); localStream = null;
     calls.clear(); updateCount();
@@ -439,39 +614,47 @@ video{width:100%;max-width:100%;background:#000;border-radius:10px;min-height:20
   $('popTest').onclick = () => showAlert({ time: Date.now() / 1000 }, '🚨 KY-42C が動きを見つけました（試し）', false);
   applyPop();
 
-  // ---------------- KY-42C の遠隔操作 ----------------
+  // ---------------- KY-42C とスマホA の遠隔操作 ----------------
+  // ky＝KY-42C（操作の通り道 <合言葉>-cmd）、cam＝スマホA（<合言葉>-camcmd）
+  const DEV = {
+    ky: { pre: 'ctl', path: '-cmd', name: 'KY-42C' },
+    cam: { pre: 'ca', path: '-camcmd', name: 'スマホA' },
+  };
   let sensorTopic = '';
-  async function sendCmd(obj) {
+  async function sendCmd(dev, obj) {
     if (!sensorTopic) return;
-    $('ctlInfo').textContent = '送っています…';
+    const D = DEV[dev], info = $(D.pre + 'Info');
+    info.textContent = '送っています…';
     try {
-      const r = await fetch('https://ntfy.sh/' + sensorTopic + '-cmd', { method: 'POST', body: JSON.stringify(obj) });
+      const r = await fetch('https://ntfy.sh/' + sensorTopic + D.path, { method: 'POST', body: JSON.stringify(obj) });
       if (!r.ok) throw new Error(r.status);
-      $('ctlInfo').textContent = '送りました。KY-42C の返事を待っています…';
+      info.textContent = '送りました。' + D.name + ' の返事を待っています…';
     } catch (e) {
-      $('ctlInfo').textContent = '送れませんでした（' + e.message + '）。通信を確認してください';
+      info.textContent = '送れませんでした（' + e.message + '）。通信を確認してください';
     }
   }
-  function showStatus(j) {
-    const ae = document.activeElement;
-    if (ae !== $('ctlLevel')) $('ctlLevel').value = String(j.level);
-    if (ae !== $('ctlArmDelay')) $('ctlArmDelay').value = j.armDelay;
-    if (ae !== $('ctlCooldown')) $('ctlCooldown').value = j.cooldown;
-    if (ae !== $('ctlPhoto')) $('ctlPhoto').value = j.photo ? '1' : '0';
-    const bat = '電池 ' + j.battery + '%' + (j.charging ? '（充電中）' : '');
-    $('ctlInfo').textContent = (j.armed ? '見張り：' + j.state : '見張り：停止中') + '　' + bat;
-    sensorStatus(j.armed ? 'ok' : '', j.armed ? '見張り中' : 'KY-42C の見張りは止まっています');
+  function showStatus(dev, j) {
+    const p = DEV[dev].pre, ae = document.activeElement;
+    if (ae !== $(p + 'Level')) $(p + 'Level').value = String(j.level);
+    if (ae !== $(p + 'ArmDelay')) $(p + 'ArmDelay').value = j.armDelay;
+    if (ae !== $(p + 'Cooldown')) $(p + 'Cooldown').value = j.cooldown;
+    if (ae !== $(p + 'Photo')) $(p + 'Photo').value = j.photo ? '1' : '0';
+    const bat = j.battery == null ? '' : '　電池 ' + j.battery + '%' + (j.charging ? '（充電中）' : '');
+    $(p + 'Info').textContent = '見張り：' + (j.armed ? j.state : '停止中') + bat;
   }
-  $('ctlArm').onclick = () => sendCmd({ cmd: 'arm' });
-  $('ctlDisarm').onclick = () => sendCmd({ cmd: 'disarm' });
-  $('ctlSnap').onclick = () => sendCmd({ cmd: 'snap' });
-  $('ctlStatus').onclick = () => sendCmd({ cmd: 'status' });
-  $('ctlSave').onclick = () => sendCmd({
-    cmd: 'set',
-    level: Number($('ctlLevel').value),
-    armDelay: Number($('ctlArmDelay').value) || 0,
-    cooldown: Number($('ctlCooldown').value) || 0,
-    photo: $('ctlPhoto').value === '1',
+  Object.keys(DEV).forEach(dev => {
+    const p = DEV[dev].pre;
+    $(p + 'Arm').onclick = () => sendCmd(dev, { cmd: 'arm' });
+    $(p + 'Disarm').onclick = () => sendCmd(dev, { cmd: 'disarm' });
+    $(p + 'Snap').onclick = () => sendCmd(dev, { cmd: 'snap' });
+    $(p + 'Status').onclick = () => sendCmd(dev, { cmd: 'status' });
+    $(p + 'Save').onclick = () => sendCmd(dev, {
+      cmd: 'set',
+      level: Number($(p + 'Level').value),
+      armDelay: Number($(p + 'ArmDelay').value) || 0,
+      cooldown: Number($(p + 'Cooldown').value) || 0,
+      photo: $(p + 'Photo').value === '1',
+    });
   });
   $('alertClose').onclick = () => { $('alertBox').hidden = true; };
 
@@ -480,6 +663,7 @@ video{width:100%;max-width:100%;background:#000;border-radius:10px;min-height:20
     sensorSrc = null; sensorTopic = '';
     $('sRow').hidden = true;
     $('ctlCard').hidden = true;
+    $('caCard').hidden = true;
   }
   function startSensor(topic) {
     stopSensor();
@@ -488,31 +672,36 @@ video{width:100%;max-width:100%;background:#000;border-radius:10px;min-height:20
     sensorStatus('wait', 'つないでいます…');
     sensorTopic = topic;
     $('ctlCard').hidden = false;
+    $('caCard').hidden = false;
     $('ctlInfo').textContent = '状態を確認しています…';
+    $('caInfo').textContent = '状態を確認しています…';
     sensorSrc = new EventSource('https://ntfy.sh/' + topic + '/sse');
-    sensorSrc.onopen = () => { sensorStatus('ok', '知らせを待っています'); sendCmd({ cmd: 'status' }); };
+    sensorSrc.onopen = () => {
+      sensorStatus('ok', '知らせを待っています');
+      sendCmd('ky', { cmd: 'status' }); sendCmd('cam', { cmd: 'status' });
+    };
     sensorSrc.onerror = () => sensorStatus('wait', 'つなぎ直しています…');
     sensorSrc.onmessage = e => {
       let m; try { m = JSON.parse(e.data); } catch { return; }
       if (m.event !== 'message') return;
       if (Date.now() / 1000 - m.time > 120) return; // 古い知らせは出さない
       const tags = m.tags || [];
+      const dev = tags.includes('cam') ? 'cam' : 'ky', name = DEV[dev].name;
       if (tags.includes('status')) {
-        try { showStatus(JSON.parse(m.message)); } catch {}
+        try { showStatus(dev, JSON.parse(m.message)); } catch {}
       } else if (tags.includes('info')) {
-        $('ctlInfo').textContent = m.message;
+        $(DEV[dev].pre + 'Info').textContent = m.message;
       } else if (tags.includes('snap')) {
-        showAlert(m, '📷 KY-42C の今の写真', false);
+        showAlert(m, '📷 ' + name + ' の今の写真', false);
       } else if (tags.includes('battery')) {
-        showAlert(m, '🔋 KY-42C の' + m.message, true);
+        showAlert(m, '🔋 ' + name + ' の' + m.message, true);
       } else if (tags.includes('motion')) {
-        showAlert(m, '🚨 KY-42C が' + (m.message || '動きを見つけました'), true);
-        sensorStatus('ok', '動きあり（' + new Date(m.time * 1000).toLocaleTimeString('ja-JP') + '）');
-      } else if (tags.includes('start')) {
-        sensorStatus('ok', '見張り中');
-        if (navigator.vibrate) navigator.vibrate(150);
-      } else if (tags.includes('stop')) {
-        sensorStatus('', 'KY-42C の見張りは止まっています');
+        showAlert(m, '🚨 ' + name + ' が' + (m.message || '動きを見つけました'), true);
+        sensorStatus('ok', name + ' で動きあり（' + new Date(m.time * 1000).toLocaleTimeString('ja-JP') + '）');
+      } else if (tags.includes('start') || tags.includes('stop')) {
+        const on = tags.includes('start');
+        sensorStatus('ok', name + (on ? ' が見張りを始めました' : ' の見張りが止まりました'));
+        $(DEV[dev].pre + 'Info').textContent = '見張り：' + (on ? m.message : '停止中');
         if (navigator.vibrate) navigator.vibrate(150);
       }
     };
