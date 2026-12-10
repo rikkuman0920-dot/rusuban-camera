@@ -38,8 +38,10 @@ video{width:100%;max-width:100%;background:#000;border-radius:10px;min-height:20
 .dot.ok{background:var(--accent)} .dot.wait{background:var(--warn)} .dot.ng{background:var(--bad)}
 #blackout{position:fixed;inset:0;background:#000;z-index:50;display:flex;align-items:flex-end;justify-content:center;padding-bottom:40px;color:#333;font-size:12px}
 .time{font:600 13px ui-monospace,Menlo,monospace;color:var(--muted)}
-#alertBox{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:16px}
-#alertBox .card{max-width:520px;width:100%;border:3px solid var(--bad);animation:flash 1s 3}
+/* 幕は透明で、カードの外はそのまま押せる */
+#alertBox{position:fixed;inset:0;z-index:60;pointer-events:none;display:flex;align-items:center;justify-content:center;padding:16px}
+#alertBox .card{pointer-events:auto;max-width:520px;width:100%;border:3px solid var(--bad);animation:flash 1s 3;box-shadow:0 8px 30px rgba(0,0,0,.7)}
+#alertBox img{cursor:zoom-in}
 #alertBox h2{color:var(--bad);font-size:20px}
 #alertBox img{width:100%;border-radius:10px;background:#000;max-height:55vh;object-fit:contain}
 @keyframes flash{50%{border-color:transparent}}
@@ -49,6 +51,9 @@ video{width:100%;max-width:100%;background:#000;border-radius:10px;min-height:20
 #alertBox.size-s img{max-height:30vh}
 #alertBox.size-l .card{max-width:none}
 #alertBox.size-l img{max-height:75vh}
+#alertBox.photo-small img{width:auto;max-width:140px;max-height:100px;align-self:flex-start}
+#zoomBox{position:fixed;inset:0;z-index:70;background:#000;display:flex;align-items:center;justify-content:center;cursor:zoom-out}
+#zoomBox img{max-width:100%;max-height:100%;object-fit:contain}
 </style>
 </head>
 <body>
@@ -214,6 +219,9 @@ video{width:100%;max-width:100%;background:#000;border-radius:10px;min-height:20
           <select id="popSize"><option value="s">小</option><option value="m">中</option><option value="l">大</option></select>
         </label>
       </div>
+      <label>写真
+        <select id="popPhoto"><option value="small">小さく出す（タップで大きく）</option><option value="full">最初から大きく出す</option></select>
+      </label>
       <button id="popTest">試しに表示</button>
     </div>
   </div>
@@ -225,10 +233,12 @@ video{width:100%;max-width:100%;background:#000;border-radius:10px;min-height:20
   <div class="card">
     <h2 id="alertTitle">🚨 KY-42C が動きを見つけました</h2>
     <p class="time" id="alertTime"></p>
-    <img id="alertImg" alt="センサーが撮った写真" hidden>
+    <img id="alertImg" alt="センサーが撮った写真（タップで大きく）" hidden>
+    <p class="muted" id="alertHint" hidden>写真をタップすると大きくなります</p>
     <button class="primary" id="alertClose">閉じる</button>
   </div>
 </div>
+<div id="zoomBox" hidden role="dialog" aria-label="写真を大きく表示（タップで戻る）"><img id="zoomImg" alt="センサーが撮った写真"></div>
 
 <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script>
@@ -596,6 +606,7 @@ video{width:100%;max-width:100%;background:#000;border-radius:10px;min-height:20
     const img = $('alertImg');
     if (m.attachment && m.attachment.url) { img.src = m.attachment.url; img.hidden = false; }
     else { img.removeAttribute('src'); img.hidden = true; }
+    $('alertHint').hidden = img.hidden || (store.get('popPhoto') || 'small') !== 'small';
     $('alertBox').hidden = false;
     if (loud) {
       beep();
@@ -605,13 +616,23 @@ video{width:100%;max-width:100%;background:#000;border-radius:10px;min-height:20
 
   // ポップアップの位置と大きさ（このスマホの中だけに保存）
   function applyPop() {
-    const pos = store.get('popPos') || 'center', size = store.get('popSize') || 'm';
-    $('popPos').value = pos; $('popSize').value = size;
-    $('alertBox').className = 'pos-' + pos + ' size-' + size;
+    const pos = store.get('popPos') || 'center', size = store.get('popSize') || 'm', photo = store.get('popPhoto') || 'small';
+    $('popPos').value = pos; $('popSize').value = size; $('popPhoto').value = photo;
+    $('alertBox').className = 'pos-' + pos + ' size-' + size + ' photo-' + photo;
   }
   $('popPos').onchange = () => { store.set('popPos', $('popPos').value); applyPop(); };
   $('popSize').onchange = () => { store.set('popSize', $('popSize').value); applyPop(); };
-  $('popTest').onclick = () => showAlert({ time: Date.now() / 1000 }, '🚨 KY-42C が動きを見つけました（試し）', false);
+  $('popPhoto').onchange = () => { store.set('popPhoto', $('popPhoto').value); applyPop(); };
+  // 写真をタップすると画面いっぱいに、もう一度タップで戻る
+  $('alertImg').onclick = () => { $('zoomImg').src = $('alertImg').src; $('zoomBox').hidden = false; };
+  $('zoomBox').onclick = () => { $('zoomBox').hidden = true; };
+  $('popTest').onclick = () => {
+    // 試し用の写真をその場で作る
+    const c = document.createElement('canvas'); c.width = 640; c.height = 480;
+    const g = c.getContext('2d'); g.fillStyle = '#2c3642'; g.fillRect(0, 0, 640, 480);
+    g.fillStyle = '#e8edf2'; g.font = '48px sans-serif'; g.textAlign = 'center'; g.fillText('試しの写真', 320, 255);
+    showAlert({ time: Date.now() / 1000, attachment: { url: c.toDataURL('image/jpeg') } }, '🚨 スマホA が動きを見つけました（試し）', false);
+  };
   applyPop();
 
   // ---------------- KY-42C とスマホA の遠隔操作 ----------------
@@ -656,7 +677,7 @@ video{width:100%;max-width:100%;background:#000;border-radius:10px;min-height:20
       photo: $(p + 'Photo').value === '1',
     });
   });
-  $('alertClose').onclick = () => { $('alertBox').hidden = true; };
+  $('alertClose').onclick = () => { $('alertBox').hidden = true; $('zoomBox').hidden = true; };
 
   function stopSensor() {
     if (sensorSrc) sensorSrc.close();
